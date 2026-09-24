@@ -51,6 +51,11 @@ export interface LayerStyle {
   /** Radius for point layers, width for line layers. */
   size?: number;
   outlineColor?: string;
+  /** Numeric field used to shade polygons (choropleth). */
+  choroplethField?: string;
+  /** Categorical coloring: field + value -> color. */
+  categoryField?: string;
+  categoryColors?: Record<string, string>;
 }
 
 export interface LayerDefinition {
