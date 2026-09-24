@@ -1,0 +1,24 @@
+{
+  "name": "gis-ai-agent",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @gis/mcp-server & npm run dev -w @gis/api & npm run dev -w @gis/web",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/gis && tsc -p packages/agent && tsc -p apps/mcp-server && tsc -p apps/api && tsc -p apps/web",
+    "test": "vitest run",
+    "seed:generate": "tsx scripts/generate-demo-data.ts",
+    "db:init": "bash scripts/db-init.sh",
+    "build:web": "npm run build -w @gis/web"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  }
+}

@@ -1,0 +1,200 @@
+{
+  "analysisSrid": 2039,
+  "displaySrid": 4326,
+  "layers": [
+    {
+      "id": "neighborhoods",
+      "table": "public.neighborhoods",
+      "title": "Neighborhoods",
+      "description": "Municipal neighborhood boundaries. Use as zones for counting and summarizing.",
+      "geometryType": "MultiPolygon",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "name",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "name", "type": "text", "description": "Neighborhood name" }
+      ],
+      "allowedOperations": ["query", "intersect", "summarize", "area", "statistics"],
+      "visibleByDefault": true,
+      "group": "Boundaries",
+      "style": { "color": "#475569", "opacity": 0.0, "outlineColor": "#334155", "size": 2 }
+    },
+    {
+      "id": "population",
+      "table": "public.statistical_areas",
+      "title": "Population (statistical areas)",
+      "description": "Population by statistical area, including the number of children aged 0-6. Use for demand / population density.",
+      "geometryType": "MultiPolygon",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "code",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "code", "type": "text", "description": "Statistical area code" },
+        { "name": "neighborhood", "type": "text" },
+        { "name": "population", "type": "integer", "description": "Total residents" },
+        { "name": "children_0_6", "type": "integer", "description": "Residents aged 0-6" },
+        { "name": "households", "type": "integer" }
+      ],
+      "allowedOperations": ["query", "intersect", "summarize", "area", "statistics"],
+      "visibleByDefault": false,
+      "group": "Demographics",
+      "style": { "color": "#f59e0b", "opacity": 0.35, "outlineColor": "#b45309" }
+    },
+    {
+      "id": "land_use",
+      "table": "public.land_use",
+      "title": "Land use (zoning)",
+      "description": "Statutory land-use zones.",
+      "geometryType": "MultiPolygon",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "zone_code",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "zone_code", "type": "text" },
+        { "name": "land_use", "type": "text", "values": ["residential", "public_institutions", "commercial", "open_space", "industrial", "agricultural"] },
+        { "name": "description", "type": "text" }
+      ],
+      "allowedOperations": ["query", "intersect", "summarize", "area", "statistics"],
+      "visibleByDefault": true,
+      "group": "Planning",
+      "style": { "color": "#94a3b8", "opacity": 0.25, "outlineColor": "#64748b" }
+    },
+    {
+      "id": "parcels",
+      "table": "public.parcels",
+      "title": "Parcels",
+      "description": "Cadastral parcels with land use, ownership and whether the parcel is built.",
+      "geometryType": "MultiPolygon",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "parcel_number",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "parcel_number", "type": "text", "description": "Block/parcel identifier" },
+        { "name": "block", "type": "integer" },
+        { "name": "land_use", "type": "text", "values": ["residential", "public_institutions", "commercial", "open_space", "industrial", "agricultural"] },
+        { "name": "ownership", "type": "text", "values": ["public", "private"] },
+        { "name": "built", "type": "boolean" },
+        { "name": "area_sqm", "type": "number" }
+      ],
+      "allowedOperations": ["query", "distance", "intersect", "buffer", "area", "statistics"],
+      "visibleByDefault": false,
+      "group": "Planning",
+      "style": { "color": "#cbd5e1", "opacity": 0.3, "outlineColor": "#94a3b8" }
+    },
+    {
+      "id": "public_land",
+      "table": "public.public_land",
+      "title": "Public land (vacant)",
+      "description": "Vacant publicly owned parcels available for public facilities.",
+      "geometryType": "MultiPolygon",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "designation",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "parcel_id", "type": "integer" },
+        { "name": "owner", "type": "text", "values": ["Municipality", "Israel Land Authority"] },
+        { "name": "status", "type": "text" },
+        { "name": "designation", "type": "text" },
+        { "name": "area_sqm", "type": "number" }
+      ],
+      "allowedOperations": ["query", "distance", "intersect", "buffer", "area", "statistics"],
+      "visibleByDefault": true,
+      "group": "Planning",
+      "style": { "color": "#22c55e", "opacity": 0.5, "outlineColor": "#15803d" }
+    },
+    {
+      "id": "roads",
+      "table": "public.roads",
+      "title": "Local roads",
+      "description": "Local street network. Used for accessibility.",
+      "geometryType": "LineString",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "name",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "name", "type": "text" },
+        { "name": "road_class", "type": "text" }
+      ],
+      "allowedOperations": ["query", "distance", "buffer", "statistics"],
+      "visibleByDefault": true,
+      "group": "Transport",
+      "style": { "color": "#94a3b8", "size": 2 }
+    },
+    {
+      "id": "major_roads",
+      "table": "public.major_roads",
+      "title": "Major roads",
+      "description": "Arterial and inter-city roads (noise, safety and air-quality concern for sensitive uses).",
+      "geometryType": "LineString",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "name",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "name", "type": "text" },
+        { "name": "road_number", "type": "text" },
+        { "name": "lanes", "type": "integer" }
+      ],
+      "allowedOperations": ["query", "distance", "buffer", "statistics"],
+      "visibleByDefault": true,
+      "group": "Transport",
+      "style": { "color": "#ef4444", "size": 4 }
+    },
+    {
+      "id": "kindergartens",
+      "table": "public.kindergartens",
+      "title": "Existing kindergartens",
+      "description": "Existing kindergartens and daycare centers.",
+      "geometryType": "Point",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "name",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "name", "type": "text" },
+        { "name": "type", "type": "text", "values": ["kindergarten", "daycare"] },
+        { "name": "capacity", "type": "integer" },
+        { "name": "operator", "type": "text", "values": ["Municipal", "Private"] }
+      ],
+      "allowedOperations": ["query", "distance", "buffer", "summarize", "statistics"],
+      "visibleByDefault": true,
+      "group": "Education",
+      "style": { "color": "#a855f7", "size": 6, "outlineColor": "#ffffff" }
+    },
+    {
+      "id": "schools",
+      "table": "public.schools",
+      "title": "Schools",
+      "description": "Existing elementary, middle and high schools.",
+      "geometryType": "Point",
+      "geometryColumn": "geom",
+      "idField": "id",
+      "displayField": "name",
+      "srid": 2039,
+      "fields": [
+        { "name": "id", "type": "integer" },
+        { "name": "name", "type": "text" },
+        { "name": "type", "type": "text", "values": ["elementary", "middle", "high"] },
+        { "name": "students", "type": "integer" }
+      ],
+      "allowedOperations": ["query", "distance", "buffer", "summarize", "statistics"],
+      "visibleByDefault": false,
+      "group": "Education",
+      "style": { "color": "#2563eb", "size": 7, "outlineColor": "#ffffff" }
+    }
+  ]
+}
