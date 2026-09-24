@@ -337,7 +337,13 @@ export const MapView = forwardRef<MapViewHandle, Props>(function MapView(props, 
           const b = boundsOf({ type: 'FeatureCollection', features: [f] })!;
           const el = document.createElement('div');
           el.className = a.kind === 'suitability' ? 'candidate-marker' : 'count-marker';
-          el.innerHTML = a.kind === 'suitability' ? `<b>${label}</b><span>${Math.round(Number(f.properties.score))}</span>` : String(label);
+          if (a.kind === 'suitability') {
+            const b = document.createElement('b');
+            b.textContent = String(label);
+            const sc = document.createElement('span');
+            sc.textContent = Number(f.properties.score).toFixed(1);
+            el.append(b, sc);
+          } else el.textContent = String(label);
           markers.push(new maplibregl.Marker({ element: el }).setLngLat([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]).addTo(map));
         }
         addedAnalysis.current.set(a.id, markers);

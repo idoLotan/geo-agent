@@ -4,7 +4,7 @@ import { createPool, Registry } from '@gis/gis';
 import { createServer } from './server.js';
 
 const PORT = Number(process.env.MCP_PORT ?? 7001);
-const db = createPool(process.env.MCP_DATABASE_URL ?? process.env.DATABASE_URL);
+const db = createPool(process.env.MCP_DATABASE_URL ?? process.env.DATABASE_URL ?? 'postgres://gis_agent:gis_agent@localhost:5432/gis');
 const registry = Registry.load();
 
 const app = express();

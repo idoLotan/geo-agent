@@ -10,7 +10,7 @@ const PORT = Number(process.env.API_PORT ?? 4000);
 const MCP_URL = process.env.MCP_URL ?? 'http://localhost:7001/mcp';
 
 // Read access for map display + report generation. Agent-initiated DB work goes through MCP only.
-const db = createPool();
+const db = createPool(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/gis');
 const registry = Registry.load();
 const agent = new GisAgent({ connect: (sessionId) => McpGisClient.connectHttp(MCP_URL, sessionId) });
 

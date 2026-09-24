@@ -1,0 +1,57 @@
+# GIS AI Agent POC
+#   docker compose up --build
+# then open http://localhost:8080
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: gis
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./database/migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./database/seed/002_demo_data.sql:/docker-entrypoint-initdb.d/002_demo_data.sql:ro
+      - ./database/migrations/003_roles.sql:/docker-entrypoint-initdb.d/003_roles.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gis && psql -U postgres -d gis -tAc \"select 1 from pg_roles where rolname='gis_agent'\" | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  mcp-server:
+    build: { context: ., target: mcp-server }
+    environment:
+      # least-privilege role: read municipal layers, write only agent_results
+      MCP_DATABASE_URL: postgres://gis_agent:gis_agent@db:5432/gis
+    ports:
+      - "7001:7001"
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    build: { context: ., target: api }
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/gis
+      MCP_URL: http://mcp-server:7001/mcp
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5}
+      ANTHROPIC_FALLBACKS: ${ANTHROPIC_FALLBACKS:-default}
+      AGENT_MODE: ${AGENT_MODE:-}
+    ports:
+      - "4000:4000"
+    depends_on:
+      db: { condition: service_healthy }
+      mcp-server: { condition: service_started }
+
+  web:
+    build: { context: ., target: web }
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
