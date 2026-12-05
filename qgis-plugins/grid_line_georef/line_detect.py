@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 
-def detect_line(gray, cx, cy, offset_tol=6.0, min_run=None, angle_step=1.0):
+def detect_line(gray, cx, cy, offset_tol=6.0, min_run=None, angle_step=1.0, ambiguity=0.8):
     """Detect the line through (or near) the click.
 
     gray: 2-D array (0 = black). cx, cy: click position in array coordinates
@@ -38,6 +38,7 @@ def detect_line(gray, cx, cy, offset_tol=6.0, min_run=None, angle_step=1.0):
 
     nb = int(math.ceil(offset_tol)) + 2  # offset bins -nb..nb
     best = None  # (score, theta, offset)
+    angle_score = {}
     for theta in np.arange(0.0, 180.0, angle_step):
         t = math.radians(theta)
         dxu, dyu = math.cos(t), math.sin(t)  # line direction
@@ -56,10 +57,18 @@ def detect_line(gray, cx, cy, offset_tol=6.0, min_run=None, angle_step=1.0):
         valid = np.abs(offs) <= offset_tol
         for k in np.nonzero(valid)[0]:
             run = _longest_run(strip[k])
+            if run and run[0] > angle_score.get(theta, 0):
+                angle_score[theta] = run[0]
             if run and (best is None or run[0] > best[0] or
                         (run[0] == best[0] and abs(offs[k]) < abs(best[2]))):
                 best = (run[0], theta, float(offs[k]), run[1] - r, run[2] - r)
     if best is None or best[0] < min_run:
+        return None
+    # ambiguous: another clearly different direction is almost as strong (crossing lines,
+    # dense hatching, text) -> better to return nothing than a wrong direction
+    rivals = [sc for th, sc in angle_score.items()
+              if min(abs(th - best[1]), 180 - abs(th - best[1])) >= 12]
+    if rivals and max(rivals) >= ambiguity * best[0]:
         return None
 
     # refine with total least squares on the pixels of the winning run

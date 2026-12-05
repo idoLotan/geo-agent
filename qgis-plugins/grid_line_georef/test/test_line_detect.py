@@ -51,3 +51,11 @@ def test_blank_returns_none():
 def test_far_from_line_returns_none():
     g = make(45, frame=False, text=False)
     assert detect_line(g, 60 + 20, 60 - 20) is None
+
+
+def test_crossing_lines_are_ambiguous():
+    im = Image.new("L", (120, 120), 255)
+    d = ImageDraw.Draw(im)
+    d.line([(20, 20), (100, 100)], fill=0, width=2)
+    d.line([(20, 100), (100, 20)], fill=0, width=2)
+    assert detect_line(np.array(im, dtype=float), 60, 60) is None

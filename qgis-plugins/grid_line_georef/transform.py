@@ -277,3 +277,52 @@ def suggest_value(axis, px, py, solution, raw_values, to_raw):
     if unit:
         raw = round(raw / unit) * unit
     return raw
+
+
+def digit_swap_candidates(raw):
+    """Values made from the same digits in another order – typical of reading/typing a number
+    right-to-left (e.g. 261700 typed as 700261). Returns a list of floats."""
+    if raw is None or abs(raw - round(raw)) > 1e-9:
+        return []
+    s = str(int(round(abs(raw))))
+    if len(s) < 4:
+        return []
+    sign = -1.0 if raw < 0 else 1.0
+    n = len(s)
+    # most likely first: halves swapped (700261 -> 261700), then other splits, then full reversal
+    splits = sorted(range(1, n), key=lambda k: abs(k - n / 2.0))
+    out = []
+    for c in [s[k:] + s[:k] for k in splits] + [s[::-1]]:
+        if c != s and not c.startswith("0") and c not in out:
+            out.append(c)
+    return [sign * float(c) for c in out]
+
+
+def implausible_reason(value, axis, extent=None, solution=None, px=None, py=None, tol=None):
+    """Why a typed map value looks wrong, or None.
+
+    extent: (xmin, ymin, xmax, ymax) valid range of the CRS (with some margin)
+    solution / px, py / tol: predicted value at the click and allowed deviation (map units)
+    """
+    if extent:
+        lo, hi = (extent[0], extent[2]) if axis == AXIS_X else (extent[1], extent[3])
+        if not lo <= value <= hi:
+            return "range", None
+    if solution is not None and tol:
+        pred = solution.predict(axis, px, py)
+        if abs(pred - value) > tol:
+            return "far", pred
+    return None
+
+
+def best_correction(raw, to_map, axis, extent=None, solution=None, px=None, py=None, tol=None):
+    """Among digit-swapped versions of raw, the one that is plausible (closest to the prediction)."""
+    best, best_d = None, None
+    for c in digit_swap_candidates(raw):
+        v = to_map(c)
+        if implausible_reason(v, axis, extent, solution, px, py, tol):
+            continue
+        d = abs(solution.predict(axis, px, py) - v) if solution is not None else 0.0
+        if best is None or d < best_d - 1e-9:  # ties keep the more likely (earlier) candidate
+            best, best_d = c, d
+    return best

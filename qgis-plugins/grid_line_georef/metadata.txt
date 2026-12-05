@@ -3,13 +3,14 @@ name=Grid Line Georeferencer
 qgisMinimumVersion=3.16
 description=עיגון תצ"אות ותוכניות סרוקות (PDF / JPEG) לפי קווי רשת: לוחצים על קו ומקלידים רק את המספר שלידו.
 about=Georeference scanned aerial photos and plans (PDF/JPEG/TIFF/PNG) using the grid lines drawn on their margins. Click on a vertical (X / longitude) or horizontal (Y / latitude) grid line and type only the number printed next to it. The plugin fits a similarity or affine transform by least squares, shows residuals, and writes a GeoTIFF.
-version=1.1.0
+version=1.2.0
 author=geo-agent
 email=noreply@example.com
 category=Raster
 tags=georeference,georeferencer,grid,pdf,jpeg,aerial,raster,israel,itm
 icon=icon.svg
-changelog=1.1.0: automatic line detection on click (rotated/diagonal grids, short ticks), drag along a line, automatic X/Y detection by direction
+changelog=1.2.0: suspicious-value check with digit-swap fix (700261 -> 261700), redundancy warning, safer line detection
+ 1.1.0: automatic line detection on click (rotated/diagonal grids, short ticks), drag along a line, automatic X/Y detection by direction
 experimental=False
 deprecated=False
 hasProcessingProvider=no

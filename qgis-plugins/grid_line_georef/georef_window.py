@@ -6,6 +6,7 @@ import numpy as np
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
@@ -65,6 +66,8 @@ from .transform import (
     MODEL_SIMILARITY,
     Observation,
     TransformError,
+    best_correction,
+    implausible_reason,
     parse_value,
     solve,
     suggest_value,
@@ -424,7 +427,10 @@ class GeorefWindow(QMainWindow):
             self.statusBar().showMessage("הלחיצה מחוץ לתמונה", 3000)
             return
         seg = None
-        if self.act_snap.isChecked():
+        if self.act_snap.isChecked() and self.canvas.mapUnitsPerPixel() > 6:
+            self.statusBar().showMessage("זיהוי הקו האוטומטי פועל רק בזום מקורב – נשמרה נקודה בלבד. "
+                                         "התקרב לשנתה כדי לקבל גם את כיוון הקו.", 6000)
+        elif self.act_snap.isChecked():
             det = self._detect_line_at(px, py)
             if det:
                 px, py = det["foot"]
@@ -443,7 +449,7 @@ class GeorefWindow(QMainWindow):
 
     def _axis_from_direction(self, seg):
         """With a solution, tell X-lines from Y-lines by their direction (rotated plans)."""
-        if not self.solution or not seg or seg_length(seg) < 4:
+        if not self.solution or not seg or seg_length(seg) < 4 or not self._solution_trusted():
             return None
         g = self.solution.gt
         ux, uy = seg[2] - seg[0], seg[3] - seg[1]
@@ -478,19 +484,92 @@ class GeorefWindow(QMainWindow):
                 return
             try:
                 raw = parse_value(text)
-                break
             except ValueError:
                 QMessageBox.warning(self, "ערך לא תקין", "לא הצלחתי לקרוא מספר מ: %s" % text)
+                continue
+            raw = self._check_value(axis, raw, px, py)
+            if raw is not None:
+                break
+            text = ""
         self._clear_temp_marker()
         if seg is not None and seg_length(seg) < 3:
             seg = None
         self.points.append({"axis": axis, "raw": raw, "px": px, "py": py, "seg": seg, "enabled": True})
         self.refresh_all()
 
+    # ------------------------------------------------------------------ sanity checks
+    def _crs_extent(self):
+        """Valid coordinate range of the chosen CRS (area of use + 10%), or None."""
+        try:
+            crs = self.crs_widget.crs()
+            b = crs.bounds()
+            if b.isEmpty():
+                return None
+            tr = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:4326"), crs, QgsProject.instance())
+            r = tr.transformBoundingBox(b)
+            mx, my = 0.1 * r.width(), 0.1 * r.height()
+            return (r.xMinimum() - mx, r.yMinimum() - my, r.xMaximum() + mx, r.yMaximum() + my)
+        except Exception:
+            return None
+
+    def _solution_trusted(self):
+        """Over-determined (has redundancy) and fits well."""
+        s = self.solution
+        if s is None:
+            return False
+        lines = {(p["axis"], round(p["raw"], 9)) for p in self.points if p["enabled"]}
+        return len(lines) >= 4 and s.rms_px < 5
+
+    def _prediction_tol(self):
+        if not self.solution:
+            return None
+        psx, psy = self.solution.pixel_size()
+        diag = math.hypot(self.img_w, self.img_h) * (psx + psy) / 2.0
+        return max(0.15 * diag, 5 * self.solution.rms)
+
+    def _check_value(self, axis, raw, px, py):
+        """Warn about a value that cannot be right (outside the CRS / far from the prediction) and offer
+        a digit-swap correction (e.g. 700261 -> 261700). Returns the value to use, or None to retype."""
+        extent = self._crs_extent()
+        sol = self.solution
+        tol = self._prediction_tol()
+        to_map = lambda r: self.to_map(axis, r)  # noqa: E731
+        why = implausible_reason(to_map(raw), axis, extent, sol, px, py, tol)
+        if not why:
+            return raw
+        kind, pred = why
+        if kind == "range":
+            msg = ("הערך %s כ-%s נמצא מחוץ לתחום של מערכת הקואורדינטות %s."
+                   % (fmt_num(raw), axis, self.crs_widget.crs().authid()))
+        else:
+            msg = ("הערך %s רחוק מאוד ממה שצפוי במקום הזה (≈ %s)."
+                   % (fmt_num(raw), fmt_num(round(self.to_raw(axis, pred)))))
+        fix = best_correction(raw, to_map, axis, extent, sol, px, py, tol)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("ערך חשוד")
+        box.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        b_fix = None
+        if fix is not None:
+            msg += "\n\nאולי הספרות התהפכו בהקלדה – האם התכוונת ל-%s?" % fmt_num(fix)
+            b_fix = box.addButton("השתמש ב-%s" % fmt_num(fix), QMessageBox.ButtonRole.AcceptRole)
+        else:
+            msg += "\n\nבדוק את הערך ואת סוג הקו (X/Y)."
+        box.setText(msg)
+        b_keep = box.addButton("השאר %s" % fmt_num(raw), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("הקלד מחדש", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if b_fix is not None and box.clickedButton() is b_fix:
+            return fix
+        if box.clickedButton() is b_keep:
+            return raw
+        return None
+
     def _detect_line_at(self, px, py):
         """Read a small window of the image around the click and find the line in it."""
         if self.src_ds is None:
             return None
+        from osgeo import gdal
         mupp = max(self.canvas.mapUnitsPerPixel(), 1e-6)  # image pixels per screen pixel
         R = min(max(45 * mupp, 12), 600)
         x0, y0 = int(max(0, math.floor(px - R))), int(max(0, math.floor(py - R)))
@@ -498,10 +577,11 @@ class GeorefWindow(QMainWindow):
         xs, ys = x1 - x0, y1 - y0
         if xs < 6 or ys < 6:
             return None
-        k = max(xs, ys) / 181.0
+        k = max(xs, ys) / 361.0
         bx, by = (max(6, int(round(xs / k))), max(6, int(round(ys / k)))) if k > 1 else (xs, ys)
         try:
-            arr = self.src_ds.ReadAsArray(x0, y0, xs, ys, buf_xsize=bx, buf_ysize=by)
+            arr = self.src_ds.ReadAsArray(x0, y0, xs, ys, buf_xsize=bx, buf_ysize=by,
+                                          resample_alg=gdal.GRIORA_Average)
         except Exception:
             return None
         if arr is None:
@@ -631,6 +711,9 @@ class GeorefWindow(QMainWindow):
             msg = ("<b>%s</b> · RMS = %s יח' מפה (%.2f px)<br>גודל פיקסל ≈ %.4g × %.4g · סיבוב ≈ %.3f°"
                    % ("אפיני" if s.model == MODEL_AFFINE else "דמיון (הלמרט)",
                       fmt_num(round(s.rms, 4)), s.rms_px, psx, psy, s.rotation_deg()))
+            if not self._solution_trusted():
+                msg += ("<br><span style='color:#b36b00'>אין עדיין עודפות לבדיקה – טעות בערך אחד לא תתגלה. "
+                        "הוסף לפחות קו נוסף (4 קווים שונים ומעלה).</span>")
             if self.model_combo.currentData() == MODEL_AUTO and s.model == MODEL_SIMILARITY:
                 msg += "<br><span style='color:#666'>לאפיני: לפחות 3 נקודות בכל כיוון, לא על ישר אחד "
                 msg += "(למשל לחיצה על אותו קו גם למעלה וגם למטה).</span>"
@@ -691,7 +774,12 @@ class GeorefWindow(QMainWindow):
             self.points[i]["enabled"] = item.checkState() == Qt.CheckState.Checked
         elif item.column() == COL_VALUE:
             try:
-                self.points[i]["raw"] = parse_value(item.text())
+                p = self.points[i]
+                raw = parse_value(item.text())
+                if raw != p["raw"]:
+                    raw = self._check_value(p["axis"], raw, p["px"], p["py"])
+                if raw is not None:
+                    p["raw"] = raw
             except ValueError:
                 QMessageBox.warning(self, "ערך לא תקין", "לא הצלחתי לקרוא מספר מ: %s" % item.text())
         QTimer.singleShot(0, self.recompute)

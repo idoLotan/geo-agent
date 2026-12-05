@@ -111,3 +111,19 @@ def test_one_line_each_way_is_not_enough():
     obs.append(click_on_x(181500, 659000))
     obs.append(click_on_x(181500, 658000))
     assert solve(obs).rms < 1e-6
+
+
+def test_digit_swap_correction():
+    from transform import best_correction, digit_swap_candidates, implausible_reason
+    assert 261700.0 in digit_swap_candidates(700261)
+    itm = (100000, 350000, 300000, 1350000)
+    assert implausible_reason(700261, AXIS_X, itm)[0] == "range"
+    assert implausible_reason(261700, AXIS_X, itm) is None
+    assert best_correction(700261, lambda v: v, AXIS_X, itm) == 261700
+    # with a solution: the swap closest to the prediction wins
+    obs = [click_on_x(180500, 659000), click_on_x(181500, 658500),
+           click_on_y(659500, 180300), click_on_y(658000, 181800)]
+    sol = solve(obs)
+    px, py = inv(181500, 659000)
+    assert implausible_reason(500181, AXIS_X, None, sol, px, py, 2000)[0] == "far"
+    assert best_correction(500181, lambda v: v, AXIS_X, itm, sol, px, py, 2000) == 181500
