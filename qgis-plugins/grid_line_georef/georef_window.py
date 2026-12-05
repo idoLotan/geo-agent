@@ -1,5 +1,8 @@
 import csv
+import math
 import os
+
+import numpy as np
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -53,6 +56,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import image_io
 from .canvas_tools import LabelItem, LineClickTool
+from .line_detect import detect_line
 from .transform import (
     AXIS_X,
     AXIS_Y,
@@ -72,6 +76,10 @@ COLOR_Y = QColor(217, 72, 15)
 COLOR_FIT = QColor(20, 160, 60)
 
 COL_ON, COL_AXIS, COL_VALUE, COL_PX, COL_PY, COL_RES, COL_RES_PX = range(7)
+
+
+def seg_length(seg):
+    return math.hypot(seg[2] - seg[0], seg[3] - seg[1])
 
 
 def fmt_num(v):
@@ -121,6 +129,8 @@ class GeorefWindow(QMainWindow):
         self.canvas_items = []
         self.temp_marker = None
         self._updating = False
+        self.src_ds = None
+        self._owner = []
 
         self._build_canvas()
         self._build_toolbar()
@@ -138,6 +148,7 @@ class GeorefWindow(QMainWindow):
         self.pan_tool = QgsMapToolPan(self.canvas)
         self.click_tool = LineClickTool(self.canvas)
         self.click_tool.leftClicked.connect(self.on_left_click)
+        self.click_tool.dragged.connect(self.on_drag)
         self.click_tool.rightClicked.connect(self.on_right_click)
 
     def _build_toolbar(self):
@@ -152,18 +163,29 @@ class GeorefWindow(QMainWindow):
         tb.addSeparator()
 
         group = QActionGroup(self)
-        self.act_x = QAction("┃ קו אנכי – X / אורך  [X]", self, checkable=True)
+        self.act_x = QAction("קו X – Easting / אורך  [X]", self, checkable=True)
         self.act_x.setShortcut("X")
-        self.act_x.setToolTip("לחץ על קו רשת אנכי והקלד את הערך שלידו (Easting / קו אורך)")
-        self.act_y = QAction("━ קו אופקי – Y / רוחב  [Y]", self, checkable=True)
+        self.act_x.setToolTip("לחץ על קו רשת של X (בתוכנית צפונית – אנכי; בתוכנית מסובבת – אלכסוני)\n"
+                              "והקלד את הערך שלידו. אפשר גם לגרור לאורך הקו.")
+        self.act_y = QAction("קו Y – Northing / רוחב  [Y]", self, checkable=True)
         self.act_y.setShortcut("Y")
-        self.act_y.setToolTip("לחץ על קו רשת אופקי והקלד את הערך שלידו (Northing / קו רוחב)")
+        self.act_y.setToolTip("לחץ על קו רשת של Y (בתוכנית צפונית – אופקי; בתוכנית מסובבת – אלכסוני)\n"
+                              "והקלד את הערך שלידו. אפשר גם לגרור לאורך הקו.")
         self.act_pan = QAction("✋ הזזה  [P]", self, checkable=True)
         self.act_pan.setShortcut("P")
         for a in (self.act_x, self.act_y, self.act_pan):
             group.addAction(a)
             tb.addAction(a)
             a.toggled.connect(self._tool_changed)
+        tb.addSeparator()
+
+        self.act_snap = QAction("🧲 זיהוי קו אוטומטי  [S]", self, checkable=True)
+        self.act_snap.setShortcut("S")
+        self.act_snap.setToolTip("בלחיצה על קו/שנתה הכלי מזהה את הקו בתמונה (מיקום מדויק + כיוון),\n"
+                                 "גם כשהרשת מסובבת. בטל אם הזיהוי תופס קו לא נכון – או גרור לאורך הקו.")
+        self.act_snap.setChecked(self.settings.value(SETTINGS + "snap", True, type=bool))
+        self.act_snap.toggled.connect(lambda v: self.settings.setValue(SETTINGS + "snap", v))
+        tb.addAction(self.act_snap)
         tb.addSeparator()
 
         act_full = QAction("⤢ כל התמונה", self)
@@ -230,6 +252,8 @@ class GeorefWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(COL_VALUE, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(COL_ON, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemChanged.connect(self._table_item_changed)
         self.table.cellDoubleClicked.connect(self._zoom_to_row)
         v.addWidget(self.table)
@@ -289,7 +313,7 @@ class GeorefWindow(QMainWindow):
         axis = self.current_axis()
         if axis:
             self.statusBar().showMessage(
-                "מצב: לחץ על קו %s והקלד את המספר שלידו" % ("אנכי (X)" if axis == AXIS_X else "אופקי (Y)"))
+                "מצב: לחץ על קו %s (או גרור לאורכו) והקלד את המספר שלידו" % axis)
 
     def current_axis(self):
         if self.act_x.isChecked():
@@ -352,6 +376,11 @@ class GeorefWindow(QMainWindow):
             return
 
         self.original_path, self.source_path = path, source
+        try:
+            from osgeo import gdal
+            self.src_ds = gdal.Open(source)
+        except Exception:
+            self.src_ds = None
         self.work_layer = layer
         self.img_w, self.img_h = w, h
         self.canvas.setLayers([layer])
@@ -388,21 +417,61 @@ class GeorefWindow(QMainWindow):
 
     # ------------------------------------------------------------------ clicking
     def on_left_click(self, map_pt):
-        axis = self.current_axis()
-        if not self.source_path or not axis:
+        if not self.source_path or not self.current_axis():
             return
         px, py = map_pt.x(), -map_pt.y()
         if not (0 <= px <= self.img_w and 0 <= py <= self.img_h):
             self.statusBar().showMessage("הלחיצה מחוץ לתמונה", 3000)
             return
+        seg = None
+        if self.act_snap.isChecked():
+            det = self._detect_line_at(px, py)
+            if det:
+                px, py = det["foot"]
+                seg = (det["x1"], det["y1"], det["x2"], det["y2"])
+            else:
+                self.statusBar().showMessage("לא זוהה קו ליד הלחיצה – נשמרה נקודה בלבד "
+                                             "(אפשר לגרור לאורך הקו כדי לסמן אותו ידנית)", 5000)
+        self._add_entry(px, py, seg)
 
-        self._show_temp_marker(map_pt, axis)
+    def on_drag(self, p1, p2):
+        if not self.source_path or not self.current_axis():
+            return
+        x1, y1, x2, y2 = p1.x(), -p1.y(), p2.x(), -p2.y()
+        seg = (x1, y1, x2, y2)
+        self._add_entry((x1 + x2) / 2.0, (y1 + y2) / 2.0, seg)
+
+    def _axis_from_direction(self, seg):
+        """With a solution, tell X-lines from Y-lines by their direction (rotated plans)."""
+        if not self.solution or not seg or seg_length(seg) < 4:
+            return None
+        g = self.solution.gt
+        ux, uy = seg[2] - seg[0], seg[3] - seg[1]
+        n = math.hypot(ux, uy)
+        ux, uy = ux / n, uy / n
+        # an X-line is perpendicular to grad(X) = (g1, g2)
+        cx = abs(ux * g[1] + uy * g[2]) / (math.hypot(g[1], g[2]) or 1)  # 0 => along an X-line
+        cy = abs(ux * g[4] + uy * g[5]) / (math.hypot(g[4], g[5]) or 1)
+        if abs(cx - cy) < 0.3:
+            return None
+        return AXIS_X if cx < cy else AXIS_Y
+
+    def _add_entry(self, px, py, seg):
+        axis = self.current_axis()
+        note = ""
+        auto = self._axis_from_direction(seg)
+        if auto and auto != axis:
+            axis = auto
+            note = "\n(לפי כיוון הקו זוהה אוטומטית כקו %s)" % axis
+
+        self._show_temp(px, py, seg, axis)
         raw_vals = [p["raw"] for p in self.points if p["axis"] == axis]
         sugg = suggest_value(axis, px, py, self.solution, raw_vals, lambda v: self.to_raw(axis, v))
-        name = "האנכי (X / קו אורך / Easting)" if axis == AXIS_X else "האופקי (Y / קו רוחב / Northing)"
+        name = "X (Easting / קו אורך)" if axis == AXIS_X else "Y (Northing / קו רוחב)"
         text = fmt_num(sugg) if sugg is not None else ""
         while True:
-            text, ok = QInputDialog.getText(self, "ערך הקו", "הקלד את המספר שמופיע ליד הקו %s:" % name,
+            text, ok = QInputDialog.getText(self, "ערך הקו",
+                                            "הקלד את המספר שמופיע ליד קו ה-%s:%s" % (name, note),
                                             QLineEdit.EchoMode.Normal, text)
             if not ok or not text.strip():
                 self._clear_temp_marker()
@@ -413,8 +482,49 @@ class GeorefWindow(QMainWindow):
             except ValueError:
                 QMessageBox.warning(self, "ערך לא תקין", "לא הצלחתי לקרוא מספר מ: %s" % text)
         self._clear_temp_marker()
-        self.points.append({"axis": axis, "raw": raw, "px": px, "py": py, "enabled": True})
+        if seg is not None and seg_length(seg) < 3:
+            seg = None
+        self.points.append({"axis": axis, "raw": raw, "px": px, "py": py, "seg": seg, "enabled": True})
         self.refresh_all()
+
+    def _detect_line_at(self, px, py):
+        """Read a small window of the image around the click and find the line in it."""
+        if self.src_ds is None:
+            return None
+        mupp = max(self.canvas.mapUnitsPerPixel(), 1e-6)  # image pixels per screen pixel
+        R = min(max(45 * mupp, 12), 600)
+        x0, y0 = int(max(0, math.floor(px - R))), int(max(0, math.floor(py - R)))
+        x1, y1 = int(min(self.img_w, math.ceil(px + R))), int(min(self.img_h, math.ceil(py + R)))
+        xs, ys = x1 - x0, y1 - y0
+        if xs < 6 or ys < 6:
+            return None
+        k = max(xs, ys) / 181.0
+        bx, by = (max(6, int(round(xs / k))), max(6, int(round(ys / k)))) if k > 1 else (xs, ys)
+        try:
+            arr = self.src_ds.ReadAsArray(x0, y0, xs, ys, buf_xsize=bx, buf_ysize=by)
+        except Exception:
+            return None
+        if arr is None:
+            return None
+        arr = np.asarray(arr, dtype=float)
+        gray = arr[:3].mean(axis=0) if arr.ndim == 3 else arr
+        sx, sy = xs / float(bx), ys / float(by)
+        cx, cy = (px - x0) / sx - 0.5, (py - y0) / sy - 0.5
+        tol = max(2.0, 7 * mupp / sx)
+        try:
+            det = detect_line(gray, cx, cy, offset_tol=tol)
+        except Exception:
+            return None
+        if not det:
+            return None
+
+        def back(x, y):
+            return x0 + (x + 0.5) * sx, y0 + (y + 0.5) * sy
+
+        det["x1"], det["y1"] = back(det["x1"], det["y1"])
+        det["x2"], det["y2"] = back(det["x2"], det["y2"])
+        det["foot"] = back(*det["foot"])
+        return det
 
     def on_right_click(self, map_pt):
         idx = self._nearest_point(map_pt, tol_px=14)
@@ -433,20 +543,30 @@ class GeorefWindow(QMainWindow):
                 best, best_d = i, d
         return best
 
-    def _show_temp_marker(self, map_pt, axis):
+    def _show_temp(self, px, py, seg, axis):
         self._clear_temp_marker()
+        color = COLOR_X if axis == AXIS_X else COLOR_Y
         m = QgsVertexMarker(self.canvas)
-        m.setCenter(map_pt)
+        m.setCenter(QgsPointXY(px, -py))
         m.setIconType(QgsVertexMarker.ICON_CIRCLE)
         m.setIconSize(16)
         m.setPenWidth(3)
-        m.setColor(COLOR_X if axis == AXIS_X else COLOR_Y)
-        self.temp_marker = m
+        m.setColor(color)
+        self.temp_marker = [m]
+        if seg:
+            rb = QgsRubberBand(self.canvas, QgsWkbTypes.LineGeometry)
+            rb.setColor(QColor(255, 0, 255))
+            rb.setWidth(4)
+            rb.addPoint(QgsPointXY(seg[0], -seg[1]), False)
+            rb.addPoint(QgsPointXY(seg[2], -seg[3]), True)
+            self.temp_marker.append(rb)
 
     def _clear_temp_marker(self):
-        if self.temp_marker is not None:
-            self.canvas.scene().removeItem(self.temp_marker)
-            self.temp_marker = None
+        for it in self.temp_marker or []:
+            if isinstance(it, QgsRubberBand):
+                it.reset(QgsWkbTypes.LineGeometry)
+            self.canvas.scene().removeItem(it)
+        self.temp_marker = None
 
     def undo_last(self):
         if self.points:
@@ -464,8 +584,33 @@ class GeorefWindow(QMainWindow):
         return (value - self._offset(axis)) / self.mult.value()
 
     def observations(self):
-        return [Observation(p["axis"], self.to_map(p["axis"], p["raw"]), p["px"], p["py"], p["enabled"])
-                for p in self.points]
+        """One observation per point, or two (the segment ends) when the line direction is known.
+        Returns (observations, owner) where owner[i] is the index of the point of observation i."""
+        obs, owner = [], []
+        for i, p in enumerate(self.points):
+            v = self.to_map(p["axis"], p["raw"])
+            seg = p.get("seg")
+            if seg:
+                for x, y in ((seg[0], seg[1]), (seg[2], seg[3])):
+                    obs.append(Observation(p["axis"], v, x, y, p["enabled"]))
+                    owner.append(i)
+            else:
+                obs.append(Observation(p["axis"], v, p["px"], p["py"], p["enabled"]))
+                owner.append(i)
+        return obs, owner
+
+    def point_residuals(self):
+        """Per point (map units, pixels): the larger residual of its observations."""
+        n = len(self.points)
+        res, res_px = [None] * n, [None] * n
+        if not self.solution:
+            return res, res_px
+        for r, rp, i in zip(self.solution.residuals, self.solution.residuals_px, self._owner):
+            if r is None:
+                continue
+            if res[i] is None or abs(r) > abs(res[i]):
+                res[i], res_px[i] = r, rp
+        return res, res_px
 
     # ------------------------------------------------------------------ refresh
     def refresh_all(self):
@@ -476,7 +621,8 @@ class GeorefWindow(QMainWindow):
         msg = ""
         if self.points:
             try:
-                self.solution = solve(self.observations(), self.model_combo.currentData())
+                obs, self._owner = self.observations()
+                self.solution = solve(obs, self.model_combo.currentData())
             except TransformError as e:
                 msg = str(e)
         if self.solution:
@@ -488,7 +634,8 @@ class GeorefWindow(QMainWindow):
             if self.model_combo.currentData() == MODEL_AUTO and s.model == MODEL_SIMILARITY:
                 msg += "<br><span style='color:#666'>לאפיני: לפחות 3 נקודות בכל כיוון, לא על ישר אחד "
                 msg += "(למשל לחיצה על אותו קו גם למעלה וגם למטה).</span>"
-            worst = max((abs(r), i) for i, r in enumerate(s.residuals_px) if r is not None)
+            worst = max(((abs(r), i) for i, r in enumerate(self.point_residuals()[1]) if r is not None),
+                        default=(0, 0))
             if worst[0] > max(3.0, 3 * s.rms_px) and len(self.points) > 4:
                 msg += "<br><span style='color:#c00'>⚠ שארית גבוהה בנקודה %d – בדוק את הערך או את הכיוון.</span>" \
                        % (worst[1] + 1)
@@ -501,16 +648,18 @@ class GeorefWindow(QMainWindow):
         self._updating = True
         try:
             self.table.setRowCount(len(self.points))
+            all_res, all_res_px = self.point_residuals()
             for i, p in enumerate(self.points):
                 color = COLOR_X if p["axis"] == AXIS_X else COLOR_Y
                 on = QTableWidgetItem("%d" % (i + 1))
                 on.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 on.setCheckState(Qt.CheckState.Checked if p["enabled"] else Qt.CheckState.Unchecked)
                 self.table.setItem(i, COL_ON, on)
-                ax = QTableWidgetItem("X ┃" if p["axis"] == AXIS_X else "Y ━")
+                ax = QTableWidgetItem("%s · %s" % (p["axis"], "קו" if p.get("seg") else "נק'"))
                 ax.setForeground(color)
                 ax.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-                ax.setToolTip("לחיצה כפולה מחליפה כיוון")
+                ax.setToolTip("קו = ידוע גם כיוון הקו (זוהה אוטומטית או נגרר) · נק' = נקודה בלבד\n"
+                              "לחיצה כפולה מחליפה X↔Y")
                 self.table.setItem(i, COL_AXIS, ax)
                 val = QTableWidgetItem(fmt_num(p["raw"]))
                 val.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable)
@@ -519,9 +668,7 @@ class GeorefWindow(QMainWindow):
                     it = QTableWidgetItem("%.1f" % num)
                     it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                     self.table.setItem(i, col, it)
-                res = res_px = None
-                if self.solution:
-                    res, res_px = self.solution.residuals[i], self.solution.residuals_px[i]
+                res, res_px = all_res[i], all_res_px[i]
                 r1 = QTableWidgetItem("" if res is None else "%.3f" % res)
                 r2 = QTableWidgetItem("" if res_px is None else "%.2f" % res_px)
                 for it in (r1, r2):
@@ -595,6 +742,16 @@ class GeorefWindow(QMainWindow):
             if not p["enabled"]:
                 color = QColor(150, 150, 150)
             pt = QgsPointXY(p["px"], -p["py"])
+            seg = p.get("seg")
+            if seg:  # the detected / dragged piece of line
+                rb = QgsRubberBand(self.canvas, QgsWkbTypes.LineGeometry)
+                c = QColor(color)
+                c.setAlpha(170)
+                rb.setColor(c)
+                rb.setWidth(4)
+                rb.addPoint(QgsPointXY(seg[0], -seg[1]), False)
+                rb.addPoint(QgsPointXY(seg[2], -seg[3]), True)
+                self.canvas_items.append(rb)
             m = QgsVertexMarker(self.canvas)
             m.setCenter(pt)
             m.setIconType(QgsVertexMarker.ICON_CROSS)
@@ -639,7 +796,8 @@ class GeorefWindow(QMainWindow):
                         "multiplier=%s" % self.mult.value(), "offset_x=%s" % self.off_x.value(),
                         "offset_y=%s" % self.off_y.value(), "crs=%s" % self.crs_widget.crs().authid()])
             for p in self.points:
-                w.writerow([p["axis"], repr(p["raw"]), "%.4f" % p["px"], "%.4f" % p["py"], int(p["enabled"])])
+                seg = ["%.4f" % v for v in p["seg"]] if p.get("seg") else ["", "", "", ""]
+                w.writerow([p["axis"], repr(p["raw"]), "%.4f" % p["px"], "%.4f" % p["py"], int(p["enabled"])] + seg)
 
     def load_points_dialog(self):
         if not self.source_path:
@@ -667,8 +825,15 @@ class GeorefWindow(QMainWindow):
                     crs = QgsCoordinateReferenceSystem(v)
                     if crs.isValid():
                         self.crs_widget.setCrs(crs)
-            self.points = [{"axis": r[0], "raw": float(r[1]), "px": float(r[2]), "py": float(r[3]),
-                            "enabled": r[4] not in ("0", "false", "False")} for r in data if len(r) >= 5]
+            self.points = []
+            for r in data:
+                if len(r) < 5:
+                    continue
+                seg = None
+                if len(r) >= 9 and all(v.strip() for v in r[5:9]):
+                    seg = tuple(float(v) for v in r[5:9])
+                self.points.append({"axis": r[0], "raw": float(r[1]), "px": float(r[2]), "py": float(r[3]),
+                                    "seg": seg, "enabled": r[4] not in ("0", "false", "False")})
         except Exception as e:
             QMessageBox.critical(self, "שגיאה", "קריאת קובץ הנקודות נכשלה:\n%s" % e)
             return

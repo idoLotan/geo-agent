@@ -209,6 +209,13 @@ def solve(observations, model=MODEL_AUTO):
             "צריך לפחות 4 נקודות, כולל קווים בשני הכיוונים "
             "(למשל 2 קווים אנכיים + 2 קווים אופקיים). כרגע: X=%d, Y=%d" % (nx, ny))
 
+    dx = len(set(round(o.value, 9) for o in active if o.axis == AXIS_X))
+    dy = len(set(round(o.value, 9) for o in active if o.axis == AXIS_Y))
+    if dx + dy < 3:
+        raise TransformError(
+            "צריך לפחות 3 קווים עם ערכים שונים (למשל 2 קווי X וקו Y אחד) – "
+            "קו אחד בכל כיוון קובע מיקום וסיבוב, אבל לא קנה מידה.")
+
     norm = _normalise(active)
     gt = None
     used_model = None

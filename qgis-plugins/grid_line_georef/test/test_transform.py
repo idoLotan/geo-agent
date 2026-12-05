@@ -101,3 +101,13 @@ def test_parse_bad():
     for t in ("", "abc", "34 70"):
         with pytest.raises(ValueError):
             parse_value(t)
+
+
+def test_one_line_each_way_is_not_enough():
+    obs = [click_on_x(180500, 659900), click_on_x(180500, 657800),
+           click_on_y(659500, 180100), click_on_y(659500, 182000)]
+    with pytest.raises(TransformError):
+        solve(obs)
+    obs.append(click_on_x(181500, 659000))
+    obs.append(click_on_x(181500, 658000))
+    assert solve(obs).rms < 1e-6
